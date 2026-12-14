@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AI대륜 · 판례 기반 사건정리 PoC</title>
+<!--
+  3단 PoC: ① 의뢰인 화면  ② 판례 RAG 진행  ③ 사건 정리
+  이 파일의 4개 구역 — 고칠 사람이 다릅니다
+    [COPY]   화면 문구 (JSON)            → 기획 · 법률 검토
+    [CONFIG] 주소 · 기능 스위치 · 규칙     → 프론트
+    [계약]   백엔드와 주고받는 데이터 모양 → 프론트 + 백엔드 (legal_poc/contracts.py 와 1:1)
+    [코드]   상태 · 그리기 · 동작          → 프론트
+  시연:  index.html?mock=ok   (static/mock/mock.js — MOCK_AND_SMOKE_TEST.md 참고, 운영 배포 시 폴더째 삭제)
+  옵션:  ?poc=0  PoC 설명 영역 숨김
+-->
+<style>
+  :root {
+    --ink:#1B1F27; --sub:#4B5563; --mute:#9CA3AF; --line:#E5E7EB; --bg:#F2F3F5; --card:#FFFFFF; --page:#E9EAEE;
+    --brand:#B3263A; --brand-soft:#FCE8EB; --ok:#15803D; --link:#1D4ED8; --red:#DC2626; --red-soft:#FEF2F2;
+    --on:#F59E0B; --on-bg:#FEF3C7; --on-fg:#92400E;        /* 비식별 ON  = 노랑 */
+    --off:#6B7280; --off-bg:#E5E7EB; --off-fg:#374151;     /* 비식별 OFF = 회색 */
+    --poc-bg:#F8F9FA; --poc-line:#9CA3AF;                  /* PoC 영역 = 중립 회색 + 점선 */
+    --r-m:14px; --r-l:18px;
+    font-family: Pretendard, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif; color:var(--ink);
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--page); font-size:14px; line-height:1.55; }
+  button { font:inherit; color:inherit; cursor:pointer; border:0; background:none; }
+  button:disabled { cursor:not-allowed; }
+  :focus-visible { outline:2px solid var(--link); outline-offset:2px; }
+  .app { display:grid; grid-template-columns:1.15fr .85fr 1fr; gap:10px; padding:10px; min-height:100vh; }
+  .pane { background:var(--bg); border:1px solid #D1D5DB; border-radius:var(--r-l); padding:22px 20px; display:flex; flex-direction:column; min-width:0; }
+  .pane--client { background:var(--card); }
+  @media (max-width:1100px) { .app { grid-template-columns:1fr; } }
+
+  .card { background:var(--card); border-radius:var(--r-m); padding:16px; }
+  .muted { color:var(--mute); } .sub { color:var(--sub); } .small { font-size:12px; }
+  .row { display:flex; align-items:center; gap:8px; } .grow { flex:1; }
+  .center { text-align:center; } .mt { margin-top:12px; }
+  .skel { background:#E9EBEF; border-radius:6px; height:10px; margin:8px 0; animation:pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity:.55; } }
+  .spin { width:16px; height:16px; border-radius:50%; border:2.5px solid #F3D3D8; border-top-color:var(--brand); animation:spin .8s linear infinite; flex:none; display:inline-block; }
+  .spin--mute { border-color:#E5E7EB; border-top-color:var(--mute); width:12px; height:12px; border-width:2px; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .btn { padding:10px 18px; border-radius:10px; font-weight:700; background:var(--ink); color:#fff; }
+  .btn--wide { display:block; width:200px; margin:14px auto 0; }
+  .link { color:var(--link); font-weight:700; font-size:12.5px; }
+  .tag-mock { position:fixed; top:8px; right:12px; background:#7C3AED; color:#fff; font-size:11px; font-weight:800; padding:3px 10px; border-radius:999px; z-index:9; }
+
+  /* ① 의뢰인 */
+  .brand { background:var(--brand-soft); color:var(--brand); font-weight:800; padding:3px 12px; border-radius:8px; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:18px; }
+  .chip { padding:8px 18px; border-radius:999px; background:var(--bg); color:var(--sub); font-weight:500; }
+  .chip[aria-pressed="true"] { background:var(--ink); color:#fff; font-weight:700; }
+  .chip--icon { width:40px; padding:8px 0; margin-left:auto; }
+  .chips--sub .chip { background:none; padding:6px 14px; }
+  .chips--sub .chip[aria-pressed="true"] { background:#E5E7EB; color:var(--ink); }
+  .qlist { display:grid; gap:8px; margin-top:16px; }
+  .q { text-align:left; padding:15px 18px; border-radius:12px; background:var(--bg); display:flex; justify-content:space-between; }
+  .q[aria-current="true"] { background:var(--card); border:1.5px solid var(--ink); font-weight:700; }
+  .more-q { margin:6px auto 0; color:var(--sub); font-weight:600; }
+  .bubble { margin-top:16px; background:#F8F9FA; border-radius:var(--r-m); padding:14px 16px; color:var(--sub); }
+  .bubble b { color:var(--ink); }
+  .ask { margin-top:auto; padding-top:16px; }
+  .ask form { display:flex; gap:8px; border:1.5px solid var(--ink); border-radius:16px; padding:10px 10px 10px 18px; }
+  .ask form[aria-disabled="true"] { border-color:#D1D5DB; background:#F8F9FA; }
+  .ask input { flex:1; border:0; outline:0; font:inherit; background:none; }
+  .ask .go { width:36px; height:36px; border-radius:50%; background:var(--ink); color:#fff; font-size:18px; }
+  .ask .go:disabled { background:#C9CDD3; }
+  .soon { font-size:10.5px; font-weight:800; color:var(--off); background:var(--off-bg); padding:2px 8px; border-radius:999px; align-self:center; }
+
+  /* ② 판례 RAG */
+  .stepper { display:flex; align-items:center; gap:8px; font-size:12.5px; color:var(--mute); flex-wrap:wrap; }
+  .stepper .dot { width:18px; height:18px; border-radius:50%; background:#D1D5DB; color:#fff; display:inline-grid; place-items:center; font-size:11px; font-weight:800; margin-right:4px; }
+  .stepper .is-done, .stepper .is-cur { color:var(--ink); } .stepper .is-cur { font-weight:700; }
+  .stepper .is-done .dot, .stepper .is-cur .dot { background:var(--ink); }
+  .stepper .is-err { color:var(--red); font-weight:700; } .stepper .is-err .dot { background:var(--red); }
+  .stepper .bar { width:16px; height:1.5px; background:#D1D5DB; }
+  .qcard { margin-top:14px; } .qcard--empty { border:1.2px dashed #C9CDD3; background:none; }
+  .progress { height:6px; border-radius:3px; background:#E5E7EB; margin-top:14px; overflow:hidden; }
+  .progress i { display:block; height:100%; background:var(--brand); transition:width .3s; }
+  .steps { list-style:none; padding:0; margin:14px 0 0; }
+  .steps li { display:grid; grid-template-columns:22px 1fr; gap:10px; padding-bottom:14px; position:relative; }
+  .steps li:not(:last-child)::after { content:""; position:absolute; left:10px; top:24px; bottom:2px; border-left:1.3px dashed #D1D5DB; }
+  .sdot { width:22px; height:22px; border-radius:50%; border:1.5px solid #D1D5DB; background:var(--card); display:grid; place-items:center; color:#fff; font-size:12px; }
+  .s-done .sdot { background:var(--ok); border-color:var(--ok); } .s-error .sdot { background:var(--red); border-color:var(--red); }
+  .s-run .sdot { border:none; background:none; }
+  .s-wait { color:var(--mute); } .s-error { color:var(--red); }
+  .steps b { display:block; font-size:13.5px; } .steps small { font-size:12px; opacity:.85; }
+  .prec { display:block; width:100%; text-align:left; margin-top:8px; border:1.5px solid transparent; }
+  .prec[aria-current="true"] { border-color:var(--brand); }
+  .badge { font-size:10.5px; font-weight:800; padding:2px 7px; border-radius:6px; background:var(--brand-soft); color:var(--brand); }
+  .alert { border-radius:12px; padding:14px 16px; margin-top:4px; }
+  .alert--err { background:var(--red-soft); } .alert--err > b { color:var(--red); }
+  .alert--warn { background:#FFFBEB; border:1px solid #FCD34D; color:#92400E; margin-top:12px; }
+  .alert--info { background:var(--card); margin-top:12px; }
+  .foot { margin-top:auto; padding-top:16px; text-align:center; font-size:12px; color:var(--mute); }
+
+  /* ③ 사건 정리 */
+  .case-h { display:flex; align-items:baseline; gap:8px; }
+  .case-h h2 { margin:0; font-size:21px; } .case-h span { color:var(--brand); font-size:11.5px; font-weight:700; }
+  .intro { margin-top:16px; } .intro b { display:block; font-size:16px; white-space:pre-line; margin-top:4px; }
+  .poc { margin-top:14px; border:1px dashed var(--poc-line); border-radius:10px; background:var(--poc-bg); color:var(--sub); }
+  .poc-sum { width:100%; display:flex; align-items:center; gap:8px; padding:9px 14px; font-size:12.5px; text-align:left; }
+  .poc-sum .chev { transition:transform .15s; } .poc[data-open="true"] .chev { transform:rotate(90deg); }
+  .poc--failed .poc-sum b { color:var(--red); }
+  .poc-tag { background:var(--off); color:#fff; font-size:10px; font-weight:800; padding:1px 6px; border-radius:4px; }
+  .poc-body { border-top:1px dashed var(--poc-line); margin:0 12px; padding:10px 4px 12px; font-size:12px; display:grid; gap:8px; }
+  .seg { display:inline-flex; background:#E5E7EB; border-radius:999px; padding:3px; }
+  .seg button { padding:2px 14px; border-radius:999px; font-size:11.5px; font-weight:800; color:var(--mute); }
+  .seg [aria-pressed="true"][data-v="on"] { background:var(--on); color:#fff; }
+  .seg [aria-pressed="true"][data-v="off"] { background:var(--off); color:#fff; }
+  .sdot-s { width:7px; height:7px; border-radius:50%; display:inline-block; }
+  .items { display:grid; gap:10px; margin-top:12px; }
+  .item h3 { margin:0 0 6px; font-size:14.5px; display:flex; align-items:center; gap:8px; }
+  .num { width:22px; height:22px; border-radius:50%; background:var(--bg); display:inline-grid; place-items:center; font-size:11.5px; flex:none; }
+  .item p { margin:0; color:var(--sub); font-size:13.5px; line-height:1.75; }
+  .item--ghost { background:none; border:1.2px dashed #D1D5DB; } .item--ghost h3 { color:var(--mute); }
+  .item .link:disabled { color:#C9CDD3; }
+  mark.slot { border-radius:4px; padding:0 2px; font-weight:700; -webkit-box-decoration-break:clone; box-decoration-break:clone; }
+  mark.slot.on { background:var(--on-bg); color:var(--on-fg); }
+  mark.slot.off { background:var(--off-bg); color:var(--off-fg); }
+  mark.slot.none { font-weight:500; font-style:italic; }
+  .state { text-align:center; padding:30px 18px; }
+  .state .ico { width:52px; height:52px; border-radius:50%; margin:0 auto 12px; display:grid; place-items:center; font-size:24px; font-weight:800; }
+  .state p { white-space:pre-line; }
+  .more { margin:16px auto 0; display:flex; align-items:center; gap:10px; padding:8px 10px 8px 14px; border-radius:999px; background:var(--ink); color:#fff; font-weight:800; }
+  .more:disabled { background:#C9CDD3; }
+  .more .cnt { background:#374151; padding:2px 10px; border-radius:999px; font-size:12px; }
+  .more:disabled .cnt { background:#ffffff33; }
+  .toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:#1F2937; color:#fff; padding:10px 18px; border-radius:12px; font-size:13px; opacity:0; transition:opacity .2s; pointer-events:none; }
+  .toast.show { opacity:1; }
+</style>
+</head>
+<body>
+<main class="app">
+  <section class="pane pane--client" id="client-pane">
+    <div class="row"><span class="brand" id="brand"></span><span class="sub" id="intro"></span></div>
+    <div id="client"></div>
+    <div class="ask">
+      <form id="askForm"><input id="askInput" maxlength="1000" /><span class="soon" id="askSoon" hidden></span><button class="go" id="askGo">→</button></form>
+    </div>
+  </section>
+  <section class="pane" id="rag" aria-live="polite"></section>
+  <section class="pane" id="case"></section>
+</main>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<!-- ═══ [COPY] 화면 문구 — 코드 없이 문구만 고치는 곳. {이름} 은 데이터가 들어갈 자리 ═══ -->
+<script id="copy" type="application/json">
+{
+  "app": { "brand": "AI대륜", "intro": "이 먼저 이야기를 들어 드릴게요.", "mainLabel": "분야", "subLabel": "세부 분야" },
+  "client": {
+    "moreChips": "분야 더 보기", "lessChips": "분야 접기",
+    "moreQuestions": "더보기 ⌄", "lessQuestions": "접기 ⌃",
+    "noQuestions": "이 분야의 예시 질문은 준비 중이에요.",
+    "catError": "분야 목록을 불러오지 못했어요.", "catRetry": "다시 불러오기",
+    "found": "‘{path} › {question}’로 찾았어요.", "foundTail": "오른쪽 사건정리에 이 판례를 바탕으로 한 작성 예시를 넣어 두었어요.",
+    "chatPlaceholder": "또는 상황을 직접 적어 주세요. 가장 가까운 유형을 찾아 드려요",
+    "chatSoonPlaceholder": "채팅 상담은 준비 중이에요. 위에서 예시 질문을 골라 주세요", "chatSoon": "준비 중",
+    "minText": "{min}자 이상 적어 주세요", "free": "직접 입력"
+  },
+  "rag": {
+    "stages": ["분야·질문", "판례 찾기", "사건정리"],
+    "emptyTitle": "아직 질문이 없어요", "emptyHint": "← 왼쪽에서 예시 질문을 골라 주세요",
+    "previewTitle": "질문을 고르면 이렇게 진행돼요", "edit": "수정",
+    "progress": "{done} / {total} 단계", "eta": "약 {sec}초 남음", "cancel": "취소", "canceled": "검색을 취소했어요",
+    "waiting": "대기 중", "foundTitle": "찾은 판례", "closest": "가장 가까움", "foot": "보통 10초 안에 끝나요",
+    "errorTitle": { "keywords": "검색어를 만들지 못했어요", "search": "판례를 불러오지 못했어요", "fetch": "판결문을 불러오지 못했어요",
+                    "template": "사건정리 예시를 만들지 못했어요", "verify": "검증을 마치지 못했어요", "default": "문제가 생겼어요" },
+    "errorCode": "오류 코드 {code}", "retry": "다시 시도",
+    "noResultTitle": "비슷한 대법원 판례를 찾지 못했어요", "noResultDesc": "오류가 아니라 결과가 없는 경우예요.", "pickAgain": "다른 질문 고르기",
+    "partial": "판례 {count}건으로 먼저 정리했어요."
+  },
+  "steps": {
+    "keywords": { "label": "판례 키워드 만들기", "hint": "고른 분야와 질문을 검색어로 써요", "run": "고른 질문을 검색어로 쓰는 중", "done": "{terms}" },
+    "search":   { "label": "대법원 판례 찾기", "hint": "판결문 본문에서 비슷한 사건 찾기", "run": "판결문 본문 검색 중…", "done": "본문 검색 {total}건 → 후보 {candidates}건" },
+    "fetch":    { "label": "판결문 읽기", "hint": "판시사항 · 판결요지 · 사실관계", "run": "판결문 원문을 받는 중", "done": "판결문 {read}건 확보" },
+    "template": { "label": "사건정리 예시 만들기", "hint": "이름·날짜·금액을 바꿔 3가지 항목으로", "run": "판결문 안의 사실만으로 정리하는 중", "done": "{done}건 정리" },
+    "verify":   { "label": "사실 · 개인정보 검증", "hint": "판결문과 한 글자씩 대조해요", "run": "판결문과 대조하는 중", "done": "{passed}건 통과 · {blocked}건 숨김" }
+  },
+  "case": {
+    "title": "사건 정리", "tag": "판례 기반 예시",
+    "emptyKicker": "아직 시작 전이에요", "emptyTitle": "질문을 고르면 비슷한 판례로\n아래 3칸을 채워 드려요",
+    "items": {
+      "facts":   { "title": "언제, 누구와, 무슨 일이 있었는지", "hint": "예: 언제 · 어느 기관에서 · 어떤 통지를 받았는지" },
+      "numbers": { "title": "금액 · 기간 · 계약서", "hint": "예: 부과된 금액 · 기간 · 관련 서류" },
+      "outcome": { "title": "지금 가장 원하는 결과", "hint": "예: 취소 · 감액 · 면제 중 원하는 것" }
+    },
+    "import": "이 내용 가져오기 ›", "imported": "‘{title}’ 예시를 복사했어요", "more": "다른 사례 보기",
+    "noOriginal": "판결문에 없음", "missing": "이 항목을 만들지 못했어요.",
+    "errorTitle": "사건정리 예시를 만들지 못했어요",
+    "errorDesc": "판례는 찾았지만 정리하는 중에 문제가 생겼어요.\n입력하신 내용은 그대로 남아 있어요.",
+    "errorDescEarly": "판례를 찾는 중에 문제가 생겼어요.\n입력하신 내용은 그대로 남아 있어요.",
+    "viewOriginal": "판례 원문 먼저 보기 ›",
+    "blockedTitle": "안전을 위해 예시를 숨겼어요",
+    "blockedDesc": "판결문과 다른 값이나 바꾸지 못한 개인정보가\n남아 있을 수 있어서 보여 주지 않았어요.",
+    "noResultTitle": "정리할 판례가 없어요", "noResultDesc": "가운데에서 다른 질문을 골라 보세요."
+  },
+  "poc": {
+    "tag": "PoC", "open": "펼치기", "close": "접기", "settings": "판례 · 비식별 설정",
+    "loading": "판례 정리 중…", "failed": "{no} · 생성 실패", "ref": "참고 판례", "original": "원문 ›",
+    "deid": "비식별 및 템플릿화", "on": "ON: 노란 표시 {n}곳이 바꿔 적은 자리", "off": "OFF: 회색 표시 {n}곳이 판결문 실제 값",
+    "per": "항목별 바뀐 곳 {list}", "perItem": "{i}번 {n}곳", "issues": "검증 메모 {list}"
+  },
+  "errors": {
+    "LAW_MCP_TIMEOUT": "법제처 서버 응답이 늦어요. 끝난 단계는 그대로 두고 이 단계만 다시 시도해요.",
+    "LAW_MCP_HTTP": "법제처 서버에 연결하지 못했어요.", "LAW_MCP_RPC": "법제처 서버가 요청을 처리하지 못했어요.",
+    "LAW_MCP_TOOL": "법제처 검색 도구가 오류를 알려 왔어요.", "NO_READABLE_PRECEDENT": "찾은 판례의 본문을 볼 수 없어요.",
+    "LLM_FAILED": "AI 응답을 받지 못했어요.", "TEMPLATE_FAILED": "사건정리 예시를 만들지 못했어요.",
+    "EMPTY_QUERY": "검색할 질문이 비어 있어요.",
+    "NOT_SUPPORTED": "채팅 상담은 준비 중이에요.", "NETWORK": "서버에 연결하지 못했어요.",
+    "INCOMPLETE": "응답이 중간에 끊겼어요.", "INTERNAL": "처리 중 문제가 생겼어요.", "default": "잠시 후 다시 시도해 주세요."
+  }
+}
+</script>
+
+<script>
+"use strict";
+/* ═══ [CONFIG] 설정 — 주소 · 기능 스위치 · 규칙 ═══ */
+const params = new URLSearchParams(location.search);
+const CONFIG = {
+  API_BASE: "/api",
+  ENDPOINTS: { categories: "/categories", pipeline: "/pipeline" },
+  STEPS: ["keywords", "search", "fetch", "template", "verify"],  // = legal_poc/graph.py STEPS
+  ITEMS: ["facts", "numbers", "outcome"],                         // = legal_poc/contracts.py ITEM_KEYS
+  FEATURES: { chat: false },              // 채팅 입력: 다음 단계에서 true
+  UI: { mainChips: 7, questions: 3, minFreeText: 5 },
+  MOCK: params.get("mock"), MOCK_SRC: "mock/mock.js",
+  SHOW_POC: params.get("poc") !== "0",
+  PII_PATTERNS: [                          // = legal_poc/verify.py PII_PATTERNS (화면에서 한 번 더 막음)
+    /\d{6}\s?-\s?[1-4]\d{6}/, /01[016789][-\s.]?\d{3,4}[-\s.]?\d{4}/, /[\w.+-]+@[\w-]+\.[\w.]+/, /\d{2,6}-\d{2,6}-\d{2,8}/,
+  ],
+};
+const COPY = JSON.parse(document.getElementById("copy").textContent);
+const fmt = (t, d = {}) => String(t ?? "").replace(/\{(\w+)\}/g, (_, k) => Array.isArray(d[k]) ? d[k].join(" · ") : (d[k] ?? ""));
+
+/* ═══ [계약] 백엔드와 주고받는 데이터 (legal_poc/contracts.py 와 1:1) ═══
+   GET  /api/categories → [{ id, label, questions:[{id,text}], subs:[{ id, label, questions:[{id,text}] }] }]
+                          (CSV category '기업 - 조세·관세' → 대분류/소분류, '형사' → 대분류만)
+   POST /api/pipeline  ← { query:{ type:"preset", main:{id,label}, sub:{id,label}|null, question:{id,text} }, run_id?, case_index? }
+                          run_id 를 보내면 그 실행의 '실패한 단계부터' 이어서 실행
+                          case_index 0 은 첫 카드. 1 이상은 그 한 장만 (「다른 사례 보기」)
+                       → NDJSON (한 줄 = 이벤트)
+     { type:"run", id, resume }
+     { type:"step", id:"keywords|search|fetch|template|verify", status:"run|done|error", data?:{...}, eta_sec? }
+     { type:"precedents", items:[{ id, court, date, no, name, title, url? }] }
+     { type:"case", index, case:{ precedent_id, match_reason, blocked, issues:[], items:[{ key, segments:[Segment] }] } }
+     { type:"done", status:"ready|partial|no_result", count? }
+     { type:"error", code, step?, retryable }
+   Segment = { text } | { slot, masked, original|null }      ← 문구 없음. 코드·숫자·데이터만.            */
+
+/* ═══ [코드] API 어댑터 — 실제/모의 API 를 같은 모양으로 ═══ */
+class ApiError extends Error { constructor(code, retryable = true) { super(code); this.code = code; this.retryable = retryable; } }
+const url = (k) => CONFIG.API_BASE + CONFIG.ENDPOINTS[k];
+const RealAPI = {
+  async getCategories() {
+    const r = await fetch(url("categories")).catch(() => { throw new ApiError("NETWORK"); });
+    if (!r.ok) throw new ApiError("HTTP_" + r.status);
+    return r.json();
+  },
+  async runPipeline(body, onEvent, signal) {
+    const r = await fetch(url("pipeline"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
+    if (!r.ok || !r.body) throw new ApiError("NETWORK");
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    const flush = (line) => { line = line.trim(); if (line) onEvent(JSON.parse(line)); };
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i; while ((i = buf.indexOf("\n")) >= 0) { flush(buf.slice(0, i)); buf = buf.slice(i + 1); }
+    }
+    flush(buf);
+  },
+};
+const loadScript = (src) => new Promise((ok, fail) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => fail(new Error(src)); document.head.append(s); });
+async function loadApi() {
+  if (!CONFIG.MOCK) return RealAPI;
+  await loadScript(CONFIG.MOCK_SRC);
+  document.body.append(h("span", { class: "tag-mock" }, "MOCK · " + CONFIG.MOCK));
+  return window.MockAPI.create(CONFIG.MOCK);
+}
+
+/* ═══ [코드] 상태 — 세 화면이 이 하나를 보고 그림.  idle → running → ready | partial | no_result | error ═══ */
+const fresh = () => ({ runId: null, steps: {}, eta: null, precedents: [], cases: [], page: 0, focus: 0, deid: true, pocOpen: false, error: null, count: 0 });
+const store = {
+  s: { categories: [], catStatus: "loading", sel: { main: null, sub: null }, ui: { mainOpen: false, qOpen: false }, status: "idle", query: null, ...fresh() },
+  set(patch) { Object.assign(this.s, patch); render(); },
+};
+const cases = () => store.s.cases.filter(Boolean);
+const current = () => cases()[store.s.page] || null;
+const precOf = (c) => c && store.s.precedents.find((p) => p.id === c.precedent_id);
+const isSlot = (x) => !!x && typeof x.slot === "string" && !/^(null|none|nil|없음|n\/a|na)$/i.test(x.slot.trim()) && !!x.masked;
+const plain = (x) => typeof x === "string" ? x : (x && !isSlot(x) ? x.text ?? "" : null);
+const textOf = (segs, masked) => segs.map((x) => plain(x) ?? (masked ? x.masked : x.original) ?? "").join("");
+const itemCopy = (key) => COPY.case.items[key] || { title: key, hint: "" };
+
+/* ═══ [코드] 동작 ═══ */
+let api, ctrl;
+async function loadCategories() {
+  store.set({ catStatus: "loading" });
+  try {
+    const categories = await api.getCategories();
+    const hasQ = (x) => x.questions?.length;
+    const main = categories.find((c) => hasQ(c) || c.subs?.some(hasQ)) || categories[0];
+    store.set({ categories, catStatus: "ready", sel: { main: main?.id ?? null, sub: (main?.subs?.find(hasQ) || null)?.id ?? null } });
+  } catch { store.set({ catStatus: "error" }); }
+}
+
+async function runQuery(query, resume = false, caseIndex = 0) {
+  const prev = store.s, runId = resume ? prev.runId : null;
+  const keepCards = !resume && caseIndex > 0;
+  ctrl?.abort(); ctrl = new AbortController();
+  const keep = resume || keepCards ? {
+    runId: resume ? runId : null,
+    precedents: prev.precedents, cases: prev.cases, page: prev.page, deid: prev.deid, pocOpen: prev.pocOpen,
+    steps: Object.fromEntries(Object.entries(prev.steps).filter(([, e]) => e.status === "done")),
+  } : {};
+  store.set({ ...fresh(), ...keep, status: "running", query, focus: caseIndex });
+  try {
+    await api.runPipeline({ query, run_id: runId || undefined, case_index: caseIndex }, onEvent, ctrl.signal);
+    if (store.s.status === "running") store.set(cases().length ? { status: "ready" } : { status: "error", error: { code: "INCOMPLETE", retryable: true } });
+  } catch (e) {
+    if (e.name === "AbortError") return;
+    store.set({ status: "error", error: { code: e.code || "NETWORK", retryable: e.retryable !== false } });
+  }
+}
+
+function onEvent(ev) {
+  const s = store.s;
+  switch (ev.type) {
+    case "run":        return store.set({ runId: ev.id });
+    case "step":       return store.set({ steps: { ...s.steps, [ev.id]: ev }, eta: ev.eta_sec ?? s.eta });
+    case "precedents": return store.set({ precedents: ev.items || [] });
+    case "case": {
+      const list = [...s.cases];
+      const index = ev.index ?? list.length;
+      list[index] = normalizeCase(ev.case);
+      return store.set({ cases: list, page: index === s.focus ? index : s.page });
+    }
+    case "done":       return store.set({ status: ev.status || "ready", count: ev.count ?? cases().length });
+    case "error":      return store.set({ status: "error", error: { code: ev.code, step: ev.step, retryable: ev.retryable !== false } });
+    default: console.warn("[pipeline] 알 수 없는 이벤트", ev);
+  }
+}
+
+function normalizeCase(c) {   // 계약 모양으로 정리 + 화면 쪽 안전 검사(백엔드 검증과 이중)
+  const items = CONFIG.ITEMS.map((key) => {
+    const it = (c.items || []).find((x) => x.key === key), segments = it?.segments || [];
+    return { key, ...itemCopy(key), segments, missing: !it, slots: segments.filter(isSlot).length };
+  });
+  const shown = items.map((i) => textOf(i.segments, true)).join("\n");
+  const pii = CONFIG.PII_PATTERNS.some((re) => re.test(shown));
+  return { ...c, items, issues: [...(c.issues || []), ...(pii ? ["PII_LEFT(화면)"] : [])],
+           slotTotal: items.reduce((n, i) => n + i.slots, 0), blocked: !!c.blocked || pii };
+}
+
+function importItem(item) {          // 항상 비식별본을 가져감 (OFF 상태에서도)
+  const text = textOf(item.segments, true);
+  navigator.clipboard?.writeText(text).catch(() => {});
+  document.dispatchEvent(new CustomEvent("case:import", { detail: { key: item.key, text } }));   // 추후 작성 화면이 받음
+  toast(fmt(COPY.case.imported, { title: item.title }));
+}
+function nextPage() {
+  const found = store.s.precedents.length;
+  if (found < 2 || store.s.status === "running") return;
+  const next = (store.s.page + 1) % found;
+  if (store.s.cases[next]) store.set({ page: next });
+  else runQuery(store.s.query, false, next);   // 없는 카드만 그때 한 장 만듦
+}
+function resetQuery() { ctrl?.abort(); store.set({ ...fresh(), status: "idle", query: null }); }
+function cancelRun() { resetQuery(); toast(COPY.rag.canceled); }
+const retry = () => runQuery(store.s.query, true);
+let toastTimer;
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 2200); }
+
+/* ═══ [코드] 그리기 — DOM 은 h() 로만 (textContent → 스크립트 삽입 안전) ═══ */
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v; else if (k.startsWith("on")) el.addEventListener(k.slice(2), v); else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat(Infinity)) if (k != null && k !== false) el.append(k.nodeType ? k : String(k));
+  return el;
+}
+const $ = (id) => document.getElementById(id);
+const put = (el, ...kids) => el.replaceChildren(...kids.flat(Infinity).filter((k) => k != null && k !== false));
+const skel = (k) => Array.from({ length: k }, (_, i) => h("div", { class: "skel", style: `width:${92 - i * 20}%` }));
+const pathOf = (q) => q?.type === "preset" ? [q.main?.label, q.sub?.label].filter(Boolean).join(" › ") : COPY.client.free;
+const titleOf = (q) => q?.type === "preset" ? q.question.text : q?.text;
+const render = () => { renderClient(); renderRag(); renderCase(); };
+
+/* ① 의뢰인 */
+function renderClient() {
+  const s = store.s, C = COPY.client;
+  if (s.catStatus === "error") return put($("client"), h("div", { class: "alert alert--err mt" }, h("b", null, C.catError), " ", h("button", { class: "link", onclick: loadCategories }, C.catRetry)));
+  if (s.catStatus === "loading") return put($("client"), h("div", { class: "mt" }, skel(3)));
+  const main = s.categories.find((c) => c.id === s.sel.main), sub = main?.subs?.find((x) => x.id === s.sel.sub);
+  const pick = (m, sb) => store.set({ sel: { main: m, sub: sb }, ui: { ...s.ui, qOpen: false } });
+  const firstSub = (m) => (m.subs?.find((x) => x.questions?.length) || m.subs?.[0])?.id ?? null;
+  const lim = CONFIG.UI.mainChips, mains = s.ui.mainOpen ? s.categories
+    : s.categories.filter((c, i) => i < lim || c.id === s.sel.main);
+  const questions = (sub || main)?.questions || [];
+  const shownQ = s.ui.qOpen ? questions : questions.slice(0, CONFIG.UI.questions);
+  const c = current();
+
+  put($("client"),
+    h("div", { class: "chips", role: "group", "aria-label": COPY.app.mainLabel },
+      mains.map((m) => h("button", { class: "chip", "aria-pressed": String(m.id === s.sel.main), onclick: () => pick(m.id, firstSub(m)) }, m.label)),
+      s.categories.length > lim ? h("button", { class: "chip chip--icon", "aria-expanded": String(s.ui.mainOpen),
+        "aria-label": s.ui.mainOpen ? C.lessChips : C.moreChips, onclick: () => store.set({ ui: { ...s.ui, mainOpen: !s.ui.mainOpen } }) }, s.ui.mainOpen ? "⌃" : "⌄") : null),
+    main?.subs?.length ? h("div", { class: "chips chips--sub", role: "group", "aria-label": COPY.app.subLabel },
+      main.subs.map((x) => h("button", { class: "chip", "aria-pressed": String(x.id === s.sel.sub), onclick: () => pick(main.id, x.id) }, x.label))) : null,
+    h("div", { class: "qlist" },
+      questions.length ? shownQ.map((q) => h("button", { class: "q", "aria-current": String(s.query?.question?.id === q.id),
+        onclick: () => runQuery({ type: "preset", main: { id: main.id, label: main.label }, sub: sub ? { id: sub.id, label: sub.label } : null, question: q }) },
+        h("span", null, q.text), h("span", { class: "muted" }, "›")))
+      : h("p", { class: "muted small" }, C.noQuestions),
+      questions.length > CONFIG.UI.questions ? h("button", { class: "more-q", onclick: () => store.set({ ui: { ...s.ui, qOpen: !s.ui.qOpen } }) }, s.ui.qOpen ? C.lessQuestions : C.moreQuestions) : null),
+    ["ready", "partial"].includes(s.status) && c ? h("div", { class: "bubble" },
+      h("b", null, fmt(C.found, { path: pathOf(s.query), question: titleOf(s.query) }), " "), c.match_reason || "", " ", C.foundTail) : null);
+}
+
+/* ② 판례 RAG */
+function stageStates(s) {
+  const errStep = s.status === "error" ? (s.error?.step || null) : null, late = ["template", "verify"].includes(errStep);
+  const tpl = s.steps.template || s.steps.verify, done = ["ready", "partial"].includes(s.status);
+  return [
+    s.query ? "done" : "cur",
+    !s.query ? "" : errStep && !late ? "err" : s.precedents.length || s.status === "no_result" ? "done" : s.status === "running" ? "cur" : "",
+    errStep && late ? "err" : done || (s.status === "running" && tpl) ? "cur" : "",
+  ];
+}
+function renderRag() {
+  const s = store.s, R = COPY.rag, st = stageStates(s), idle = s.status === "idle";
+  const stepper = h("div", { class: "stepper" }, R.stages.map((l, n) => [
+    h("span", { class: "is-" + st[n] }, h("span", { class: "dot" }, st[n] === "done" ? "✓" : st[n] === "err" ? "!" : n + 1), l),
+    n < R.stages.length - 1 ? h("span", { class: "bar" }) : null]));
+  const qcard = s.query
+    ? h("div", { class: "card qcard" }, h("div", { class: "muted small" }, pathOf(s.query)),
+        h("div", { class: "row" }, h("b", { class: "grow" }, titleOf(s.query)), h("button", { class: "link", onclick: resetQuery }, R.edit)))
+    : h("div", { class: "card qcard qcard--empty" }, h("b", { class: "muted" }, R.emptyTitle), h("div", { class: "muted small" }, R.emptyHint));
+  const doneN = CONFIG.STEPS.filter((id) => s.steps[id]?.status === "done").length, total = CONFIG.STEPS.length;
+  const progress = s.status === "running" ? [
+    h("div", { class: "progress" }, h("i", { style: `width:${Math.max(6, (doneN / total) * 100)}%` })),
+    h("div", { class: "row small", style: "margin-top:6px" }, h("b", { class: "grow" }, fmt(R.progress, { done: doneN, total })),
+      s.eta ? h("span", { class: "sub" }, fmt(R.eta, { sec: s.eta })) : null)] : null;
+  const steps = h("ol", { class: "steps" }, CONFIG.STEPS.map((id) => {
+    const e = s.steps[id], k = e?.status || "wait", T = COPY.steps[id] || { label: id };
+    const detail = (k === "done" ? fmt(T.done, e.data) : k === "run" ? T.run : k === "error" ? (R.errorTitle[id] || R.errorTitle.default) : idle ? T.hint : R.waiting)
+      + (k === "done" && id === "search" && e.data?.matched ? " · " + e.data.matched : "");
+    return h("li", { class: "s-" + k }, h("span", { class: "sdot" }, k === "done" ? "✓" : k === "error" ? "✕" : k === "run" ? h("span", { class: "spin" }) : ""),
+      h("div", null, h("b", null, T.label), h("small", null, detail)));
+  }));
+
+  let box = null;
+  if (s.status === "error") box = h("div", { class: "alert alert--err" },
+    h("b", null, R.errorTitle[s.error?.step] || R.errorTitle.default),
+    h("div", { class: "sub small" }, COPY.errors[s.error?.code] || COPY.errors.default),
+    h("div", { class: "row mt" }, s.error?.retryable ? h("button", { class: "btn", onclick: retry }, R.retry) : null,
+      h("span", { class: "muted small" }, fmt(R.errorCode, { code: s.error?.code || "-" }))));
+  if (s.status === "no_result") box = h("div", { class: "alert alert--info" }, h("b", null, R.noResultTitle),
+    h("div", { class: "muted small" }, R.noResultDesc), h("div", { class: "chips" }, h("button", { class: "chip", onclick: resetQuery }, R.pickAgain)));
+  if (s.status === "partial") box = h("div", { class: "alert alert--warn" }, fmt(R.partial, { count: s.count || cases().length }));
+
+  const running = s.status === "running";
+  const list = s.precedents.length || running ? h("div", { class: "mt" },
+    s.precedents.length ? h("b", null, R.foundTitle) : null,
+    s.precedents.map((p, i) => {
+      const idx = cases().findIndex((c) => c.precedent_id === p.id);
+      return h("button", { class: "card prec", "aria-current": String(idx >= 0 && idx === s.page), disabled: running,
+        onclick: () => (idx >= 0 ? store.set({ page: idx }) : runQuery(s.query, false, i)) },
+        h("div", { class: "row small" }, i === 0 ? h("span", { class: "badge" }, R.closest) : null, h("span", { class: "sub" }, `${p.court} ${p.date}`)),
+        h("b", { style: "display:block" }, p.title), h("div", { class: "muted small" }, `${p.no} · ${p.name}`));
+    }),
+    running && !s.precedents.length ? [0, 1].map(() => h("div", { class: "card mt" }, skel(2))) : null,
+    running ? h("div", { class: "center mt" }, h("button", { class: "muted small", onclick: cancelRun }, R.cancel)) : null) : null;
+
+  put($("rag"), stepper, qcard, idle ? h("div", { class: "sub small mt" }, h("b", null, R.previewTitle)) : progress, steps, box, list,
+    idle || running ? h("div", { class: "foot" }, R.foot) : null);
+}
+
+/* ③ 사건 정리 */
+function renderCase() {
+  const s = store.s, K = COPY.case, c = current(), found = s.precedents.length, p0 = s.precedents[0];
+  const head = (tag = true) => h("div", { class: "case-h" }, h("h2", null, K.title), tag ? h("span", null, K.tag) : null);
+  const moreBtn = (disabled) => h("button", { class: "more", disabled: disabled || found < 2 || s.status === "running", onclick: nextPage },
+    "↻ " + K.more, h("span", { class: "cnt" }, found ? `${s.page + 1} / ${found}` : "–"));
+
+  if (s.status === "idle") return put($("case"), head(false),        // EMPTY: 3칸 틀 미리 보여 주기
+    h("div", { class: "card intro" }, h("span", { class: "muted small" }, K.emptyKicker), h("b", null, K.emptyTitle)),
+    h("div", { class: "items" }, CONFIG.ITEMS.map((key, i) => h("div", { class: "card item item--ghost" },
+      h("h3", null, h("span", { class: "num" }, i + 1), itemCopy(key).title), h("p", { class: "muted small" }, itemCopy(key).hint)))));
+
+  if (!c && s.status === "running") return put($("case"), head(),   // LOADING: 첫 로딩 스켈레톤
+    CONFIG.SHOW_POC ? pocRow("loading") : null,
+    h("div", { class: "items" }, CONFIG.ITEMS.map((key, i) => h("div", { class: "card item" },
+      h("h3", null, h("span", { class: "num" }, i + 1), h("span", { class: "grow" }, itemCopy(key).title), h("button", { class: "link", disabled: true }, K.import)), skel(3)))),
+    moreBtn(true));
+
+  if (!c && s.status === "error") {                                // ERROR: 실패한 단계의 제목을 그대로 씀
+    const step = s.error?.step, late = ["template", "verify"].includes(step);
+    const title = late ? K.errorTitle : (COPY.rag.errorTitle[step] || COPY.rag.errorTitle.default);
+    const desc = late ? K.errorDesc : K.errorDescEarly;
+    return put($("case"), head(),
+    CONFIG.SHOW_POC && p0 ? pocRow("failed", p0) : null,
+    stateCard("!", "var(--red-soft)", title, desc,
+      s.error?.retryable ? h("button", { class: "btn btn--wide", onclick: retry }, COPY.rag.retry) : null,
+      p0?.url ? h("a", { class: "link", href: p0.url, target: "_blank", rel: "noopener", style: "display:block;margin-top:14px" }, K.viewOriginal) : null));
+  }
+
+  if (!c) return put($("case"), head(), stateCard("0", "#FEF3C7", K.noResultTitle, K.noResultDesc));
+
+  const body = c.blocked
+    ? stateCard("🔒", "#FEF3C7", K.blockedTitle, K.blockedDesc, found > 1 ? h("button", { class: "btn btn--wide", onclick: nextPage }, K.more) : null)
+    : h("div", { class: "items" }, c.items.map((it, i) => caseItem(it, i, s.deid)));
+  put($("case"), head(), CONFIG.SHOW_POC ? pocPanel(c) : null, body, moreBtn(false));
+}
+
+// PoC 영역: 접힘&ON(기본) · 펼침&ON · 펼침&OFF.  접으면 항상 ON 으로 (접힘&OFF 없음)
+function pocPanel(c) {
+  const s = store.s, P = COPY.poc, p = precOf(c) || {};
+  const toggle = () => store.set(s.pocOpen ? { pocOpen: false, deid: true } : { pocOpen: true });
+  return h("div", { class: "poc", "data-open": String(s.pocOpen) },
+    h("button", { class: "poc-sum", "aria-expanded": String(s.pocOpen), onclick: toggle },
+      h("span", { class: "chev" }, "›"), h("span", { class: "poc-tag" }, P.tag), h("b", { class: "grow" }, s.pocOpen ? P.settings : (p.no || c.precedent_id)),
+      s.pocOpen ? P.close : P.open),
+    s.pocOpen ? h("div", { class: "poc-body" },
+      h("div", { class: "row" }, h("b", null, P.ref), h("span", { class: "grow" }, [p.no, p.court && `${p.court} ${p.date}`].filter(Boolean).join(" · ")),
+        p.url ? h("a", { class: "link", href: p.url, target: "_blank", rel: "noopener" }, P.original) : null),
+      h("div", { class: "row" }, h("b", { class: "grow" }, P.deid), h("div", { class: "seg", role: "group", "aria-label": P.deid },
+        h("button", { "data-v": "on", "aria-pressed": String(s.deid), onclick: () => store.set({ deid: true }) }, "ON"),
+        h("button", { "data-v": "off", "aria-pressed": String(!s.deid), onclick: () => store.set({ deid: false }) }, "OFF"))),
+      h("div", null, h("span", { class: "sdot-s", style: `background:var(--${s.deid ? "on" : "off"})` }), " ", fmt(s.deid ? P.on : P.off, { n: c.slotTotal }),
+        h("div", { class: "muted" }, fmt(P.per, { list: c.items.map((it, i) => fmt(P.perItem, { i: i + 1, n: it.slots })) })),
+        c.issues?.length ? h("div", { class: "muted" }, fmt(P.issues, { list: c.issues })) : null)) : null);
+}
+function pocRow(kind, p) {      // 로딩·실패 때의 PoC 행 (조작 없음)
+  const P = COPY.poc;
+  return h("div", { class: "poc" + (kind === "failed" ? " poc--failed" : "") }, h("div", { class: "poc-sum" },
+    h("span", { class: "chev" }, "›"), h("span", { class: "poc-tag" }, P.tag),
+    kind === "loading" ? [h("span", { class: "spin spin--mute" }), h("span", { class: "grow muted" }, P.loading)] : h("b", { class: "grow" }, fmt(P.failed, { no: p.no })),
+    h("span", { class: "muted" }, P.open)));
+}
+function caseItem(it, i, masked) {
+  const segs = it.segments.map((x) => plain(x) ?? (masked
+    ? h("mark", { class: "slot on", title: x.slot }, x.masked)
+    : h("mark", { class: "slot off" + (x.original == null ? " none" : ""), title: x.slot }, x.original ?? COPY.case.noOriginal)));
+  return h("article", { class: "card item" },
+    h("h3", null, h("span", { class: "num" }, i + 1), h("span", { class: "grow" }, it.title),
+      it.missing ? null : h("button", { class: "link", onclick: () => importItem(it) }, COPY.case.import)),
+    it.missing ? h("p", { style: "color:var(--red)" }, COPY.case.missing) : h("p", null, segs));
+}
+const stateCard = (ico, bg, title, desc, ...actions) => h("div", { class: "card state mt" },
+  h("div", { class: "ico", style: `background:${bg};color:${bg.includes("red") ? "var(--red)" : "#B45309"}` }, ico), h("b", null, title), h("p", { class: "sub small" }, desc), actions);
+
+/* ═══ [코드] 시작 ═══ */
+function initStatic() {      // 고정 영역 문구 채우기 + 채팅 기능 스위치
+  $("brand").textContent = COPY.app.brand; $("intro").textContent = COPY.app.intro;
+  const on = CONFIG.FEATURES.chat, C = COPY.client;
+  $("askInput").placeholder = on ? C.chatPlaceholder : C.chatSoonPlaceholder;
+  $("askInput").disabled = $("askGo").disabled = !on;
+  $("askForm").setAttribute("aria-disabled", String(!on));
+  $("askSoon").hidden = on; $("askSoon").textContent = C.chatSoon;
+  $("askForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const text = $("askInput").value.trim();
+    if (text.length < CONFIG.UI.minFreeText) return toast(fmt(C.minText, { min: CONFIG.UI.minFreeText }));
+    runQuery({ type: "free", text });
+  });
+}
+(async () => {
+  initStatic();
+  try { api = await loadApi(); } catch { api = RealAPI; toast(COPY.errors.NETWORK); }
+  render();
+  loadCategories();
+})();
+</script>
+</body>
+</html>
